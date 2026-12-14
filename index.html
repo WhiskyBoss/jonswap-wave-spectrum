@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>JONSWAP 海浪譜合成 JONSWAP Wave Spectrum</title>
+<style>
+:root{--bg:#04101f;--panel:#0a1f38;--panel2:#0e2a4a;--ink:#e8f2fc;--muted:#9db8d4;
+--accent:#38bdf8;--accent2:#fbbf24;--accent3:#34d399;--line:#1d4066}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,-apple-system,"Noto Sans TC","PingFang TC",sans-serif;
+background:linear-gradient(180deg,#020a16,var(--bg) 240px);color:var(--ink);line-height:1.55}
+.wrap{max-width:1060px;margin:0 auto;padding:16px 14px 40px}
+header{padding:22px 4px 8px}
+h1{margin:0 0 4px;font-size:clamp(24px,5vw,38px);letter-spacing:.02em}
+h1 .en{display:block;font-size:clamp(13px,2.6vw,17px);color:var(--accent);font-weight:600;letter-spacing:.14em;text-transform:uppercase}
+.sub{color:var(--muted);max-width:78ch;margin:8px 0 0}
+.tag{display:inline-block;border:1px solid var(--line);border-radius:999px;padding:1px 10px;
+font-size:12px;color:var(--accent2);margin:2px 4px 2px 0;background:rgba(251,191,36,.07)}
+.grid{display:grid;grid-template-columns:1fr;gap:14px;margin-top:16px}
+@media(min-width:860px){.grid{grid-template-columns:340px 1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px}
+.card h2{margin:0 0 10px;font-size:17px}
+.card h3{margin:14px 0 6px;font-size:14px;color:var(--accent)}
+.presets{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+button{background:var(--panel2);color:var(--ink);border:1px solid var(--line);border-radius:999px;
+padding:7px 14px;font-size:14px;cursor:pointer}
+button:hover,button:focus-visible{border-color:var(--accent);outline:none}
+button.active{background:var(--accent);color:#03182b;font-weight:700}
+.ctl{margin:12px 0}
+.ctl label{display:flex;justify-content:space-between;font-size:14px;margin-bottom:4px}
+.ctl label output{color:var(--accent2);font-variant-numeric:tabular-nums;font-weight:600}
+.ctl small{display:block;color:var(--muted);font-size:12px;margin-top:2px}
+input[type=range]{width:100%;accent-color:var(--accent);height:28px}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:10px}
+.stat{background:var(--panel2);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.stat .k{font-size:12px;color:var(--muted)}
+.stat .v{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+.stat .u{font-size:12px;color:var(--muted)}
+canvas{width:100%;height:auto;display:block;background:#03101f;border:1px solid var(--line);border-radius:10px}
+#cv-surface{image-rendering:pixelated}
+.eq{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13.5px;background:#03101f;
+border:1px solid var(--line);border-radius:10px;padding:12px 14px;overflow-x:auto;white-space:pre;line-height:1.7}
+.note{color:var(--muted);font-size:13.5px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+footer{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+<h1>JONSWAP 海浪譜合成<span class="en">JONSWAP Wave Spectrum Synthesis</span></h1>
+<p class="sub">由風速與吹程（fetch）決定 JONSWAP 方向譜 S(f,θ) = S(f)·D(θ)，再以隨機相位
+經二維逆 FFT 合成一片真實的海面高度場 η(x,y)。譜矩給出的有效波高 Hs 與合成海面的
+4√Var(η) 應互相吻合——本頁即時交叉驗證。</p>
+<div>
+<span class="tag">教學模型</span><span class="tag">深水色散關係</span><span class="tag">線性波（示意）</span>
+</div>
+</header>
+
+<div class="grid">
+<section class="card" aria-label="控制面板">
+<h2>風場與譜參數</h2>
+<div class="presets" id="presets">
+<button type="button" data-preset="moderate" class="active">中度海況</button>
+<button type="button" data-preset="storm">暴風長吹程</button>
+<button type="button" data-preset="young">年輕風浪（短吹程）</button>
+<button type="button" data-preset="pm">Pierson–Moskowitz（γ=1）</button>
+</div>
+
+<div class="ctl"><label>10 m 風速 U<sub>10</sub><output id="o-U"></output></label>
+<input type="range" id="U" min="3" max="30" step="0.5" value="15"></div>
+
+<div class="ctl"><label>吹程 fetch<output id="o-fetch"></output></label>
+<input type="range" id="fetch" min="0.7" max="3" step="0.02" value="2">
+<small>對數滑桿：5–1000 km。吹程越長，海浪越「成熟」，峰頻越低。</small></div>
+
+<div class="ctl"><label>峰增強因子 γ<output id="o-gamma"></output></label>
+<input type="range" id="gamma" min="1" max="6" step="0.1" value="3.3">
+<small>JONSWAP 觀測平均 γ ≈ 3.3；γ = 1 退化為 Pierson–Moskowitz 譜形。</small></div>
+
+<div class="ctl"><label>主波向 θ<sub>0</sub><output id="o-theta0"></output></label>
+<input type="range" id="theta0" min="-90" max="90" step="5" value="20">
+<small>相對 +x 軸的角度（示意座標）。</small></div>
+
+<div class="ctl"><label>方向擴散參數 s<output id="o-s"></output></label>
+<input type="range" id="s" min="0.5" max="20" step="0.5" value="4">
+<small>D(θ) ∝ cos<sup>2s</sup>(θ−θ<sub>0</sub>)：s 越大，波向越集中、波峰線越長。</small></div>
+
+<div class="row">
+<button type="button" id="reseed">換一組隨機相位</button>
+<button type="button" id="play">▶ 播放波浪演化</button>
+</div>
+<p class="note">海面以 128×128 網格逆 FFT 合成，計算域邊長自動取約 10 個峰波長。
+播放時各傅立葉分量以深水色散 ω = √(gk) 推進相位。</p>
+</section>
+
+<div>
+<section class="card" aria-label="譜矩統計">
+<h2>譜參數與譜矩</h2>
+<div class="stats">
+<div class="stat"><div class="k">Phillips 參數 α</div><div class="v" id="s-alpha">–</div><div class="u">α = 0.076 X̃<sup>−0.22</sup></div></div>
+<div class="stat"><div class="k">峰頻 f<sub>p</sub></div><div class="v" id="s-fp">–</div><div class="u">Hz</div></div>
+<div class="stat"><div class="k">峰週期 T<sub>p</sub></div><div class="v" id="s-Tp">–</div><div class="u">s</div></div>
+<div class="stat"><div class="k">峰波長 λ<sub>p</sub></div><div class="v" id="s-lambda">–</div><div class="u">m（深水）</div></div>
+<div class="stat"><div class="k">有效波高 Hs = 4√m₀</div><div class="v" id="s-Hs">–</div><div class="u">m（譜矩）</div></div>
+<div class="stat"><div class="k">平均週期 T<sub>m01</sub> = m₀/m₁</div><div class="v" id="s-Tm01">–</div><div class="u">s</div></div>
+<div class="stat"><div class="k">T<sub>m02</sub> = √(m₀/m₂)</div><div class="v" id="s-Tm02">–</div><div class="u">s</div></div>
+<div class="stat"><div class="k">海面 4√Var(η)</div><div class="v" id="s-HsSurf">–</div><div class="u" id="s-agree">m（合成海面）</div></div>
+</div>
+<h3>頻率譜 S(f)</h3>
+<canvas id="cv-spectrum" width="720" height="300" aria-label="JONSWAP 頻率譜圖"></canvas>
+<h3>方向擴散 D(θ)</h3>
+<canvas id="cv-spread" width="720" height="220" aria-label="方向擴散函數圖"></canvas>
+</section>
+
+<section class="card" style="margin-top:14px" aria-label="合成海面">
+<h2>合成海面 η(x, y)</h2>
+<canvas id="cv-surface" width="512" height="512" aria-label="隨機相位合成海面高度場"></canvas>
+<p class="note" id="surf-note"></p>
+</section>
+</div>
+</div>
+
+<section class="card" style="margin-top:14px">
+<h2>模型方程（教學簡化）</h2>
+<div class="eq">X̃ = gX/U10²,   α = 0.076·X̃^(−0.22),   fp = 3.5·(g/U10)·X̃^(−0.33)   （Hasselmann 等吹程關係）
+S(f) = α g² (2π)^(−4) f^(−5) · exp[−5/4 (fp/f)^4] · γ^{exp[−(f−fp)²/(2σ²fp²)]}
+       σ = 0.07 (f ≤ fp), 0.09 (f &gt; fp)
+D(θ) = [2^(2s)/π]·Γ(s+1)²/Γ(2s+1)·cos^(2s)(θ−θ0),  |θ−θ0| ≤ π/2   （∫D dθ = 1）
+mn = ∫ f^n S(f) df,   Hs = 4√m0,   Tm01 = m0/m1,   Tm02 = √(m0/m2)
+Ψ(kx,ky) = S(f)·D(θ)·(df/dk)/k,  f = √(gk)/(2π)   （深水色散換算至波數空間）
+η(x,y) = Re Σ √(Ψ ΔkxΔky) · e^{iφ(k)} · e^{i(kx·x + ky·y)}   （隨機相位 φ，逆 FFT）</div>
+<p class="note">假設深水、線性波、風場均勻且吹程受限；不含湧浪（swell）、破碎、非線性波波交互作用與淺水變形。
+隨機相位使每次合成的海面細節不同，但變異數由 Parseval 關係精確等於離散譜總能量 ΣΨΔk<sub>x</sub>Δk<sub>y</sub>，
+故 4√Var(η) 與譜矩 Hs 只差網格截斷誤差。結果為教學示意，非海象預報。</p>
+</section>
+
+<footer>
+<strong>免責聲明：</strong>本網站為非營利教育用途的教學模型，譜參數關係為經驗公式的簡化呈現，
+合成海面為隨機相位示意，不可作為航行、工程設計或海象預報依據。
+</footer>
+</div>
+
+<script>
+'use strict';
+var G = 9.81;
+var DEFAULTS = { U: 15, fetchKm: 100, gamma: 3.3, theta0Deg: 20, s: 4 };
+
+function mergeParams(p) {
+  var out = {}, k;
+  for (k in DEFAULTS) out[k] = DEFAULTS[k];
+  if (p) for (k in p) out[k] = p[k];
+  return out;
+}
+function dimensionlessFetch(p) {
+  p = mergeParams(p);
+  return G * (p.fetchKm * 1000) / (p.U * p.U);
+}
+function alphaFetch(p) { return 0.076 * Math.pow(dimensionlessFetch(p), -0.22); }
+function peakFrequency(p) {
+  p = mergeParams(p);
+  return 3.5 * (G / p.U) * Math.pow(dimensionlessFetch(p), -0.33);
+}
+function jonswapS(f, p) {
+  p = mergeParams(p);
+  if (!(f > 0)) return 0;
+  var fp = peakFrequency(p), alpha = alphaFetch(p);
+  var sigma = f <= fp ? 0.07 : 0.09;
+  var peak = Math.exp(-Math.pow(f - fp, 2) / (2 * sigma * sigma * fp * fp));
+  return alpha * G * G * Math.pow(2 * Math.PI, -4) * Math.pow(f, -5) *
+         Math.exp(-1.25 * Math.pow(fp / f, 4)) * Math.pow(p.gamma, peak);
+}
+/* Lanczos gamma function */
+function gammaFn(z) {
+  var c = [0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+           771.32342877765313, -176.61502916214059, 12.507343278686905,
+           -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7];
+  if (z < 0.5) return Math.PI / (Math.sin(Math.PI * z) * gammaFn(1 - z));
+  z -= 1;
+  var x = c[0], i, t;
+  for (i = 1; i < 9; i++) x += c[i] / (z + i);
+  t = z + 7.5;
+  return Math.sqrt(2 * Math.PI) * Math.pow(t, z + 0.5) * Math.exp(-t) * x;
+}
+function spreading(theta, p) {
+  p = mergeParams(p);
+  var d = theta - p.theta0Deg * Math.PI / 180;
+  /* wrap to [-pi, pi] */
+  d = Math.atan2(Math.sin(d), Math.cos(d));
+  if (Math.abs(d) >= Math.PI / 2) return 0;
+  var s = p.s;
+  var norm = Math.pow(2, 2 * s) / Math.PI *
+             Math.pow(gammaFn(s + 1), 2) / gammaFn(2 * s + 1);
+  return norm * Math.pow(Math.cos(d), 2 * s);
+}
+function moments(p) {
+  p = mergeParams(p);
+  var fp = peakFrequency(p);
+  var n = 4000, lo = Math.log(fp / 30), hi = Math.log(fp * 12);
+  var m0 = 0, m1 = 0, m2 = 0, prev = null, i, lnf, f, S, df;
+  for (i = 0; i <= n; i++) {
+    lnf = lo + (hi - lo) * i / n;
+    f = Math.exp(lnf);
+    S = jonswapS(f, p);
+    var cur = { f: f, g0: S * f, g1: S * f * f, g2: S * f * f * f }; /* integrand wrt ln f */
+    if (prev) {
+      df = lnf - prev.lnf;
+      m0 += 0.5 * (cur.g0 + prev.g0) * df;
+      m1 += 0.5 * (cur.g1 + prev.g1) * df;
+      m2 += 0.5 * (cur.g2 + prev.g2) * df;
+    }
+    prev = { lnf: lnf, g0: cur.g0, g1: cur.g1, g2: cur.g2 };
+  }
+  return {
+    alpha: alphaFetch(p), fp: fp, Tp: 1 / fp,
+    lambdaP: G / (2 * Math.PI * fp * fp),
+    m0: m0, m1: m1, m2: m2,
+    Hs: 4 * Math.sqrt(m0), Tm01: m0 / m1, Tm02: Math.sqrt(m0 / m2)
+  };
+}
+/* seeded RNG (mulberry32) for reproducible random phases */
+function seededRng(seed) {
+  var a = seed >>> 0;
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    var t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+/* iterative radix-2 FFT, in place; inverse=true applies +i exponent & 1/n */
+function fft1d(re, im, inverse) {
+  var n = re.length, i, j, len, ang, wr, wi, tr, ti, ur, ui, vr, vi;
+  for (i = 1, j = 0; i < n; i++) {
+    var bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      tr = re[i]; re[i] = re[j]; re[j] = tr;
+      ti = im[i]; im[i] = im[j]; im[j] = ti;
+    }
+  }
+  for (len = 2; len <= n; len <<= 1) {
+    ang = (inverse ? 2 : -2) * Math.PI / len;
+    wr = Math.cos(ang); wi = Math.sin(ang);
+    for (i = 0; i < n; i += len) {
+      ur = 1; ui = 0;
+      for (j = 0; j < len / 2; j++) {
+        var a = i + j, b = i + j + len / 2;
+        vr = re[b] * ur - im[b] * ui;
+        vi = re[b] * ui + im[b] * ur;
+        re[b] = re[a] - vr; im[b] = im[a] - vi;
+        re[a] += vr; im[a] += vi;
+        tr = ur * wr - ui * wi; ui = ur * wi + ui * wr; ur = tr;
+      }
+    }
+  }
+  if (inverse) for (i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+}
+function fft2d(re, im, N, inverse) {
+  var rowRe = new Float64Array(N), rowIm = new Float64Array(N), i, j;
+  for (i = 0; i < N; i++) {
+    for (j = 0; j < N; j++) { rowRe[j] = re[i * N + j]; rowIm[j] = im[i * N + j]; }
+    fft1d(rowRe, rowIm, inverse);
+    for (j = 0; j < N; j++) { re[i * N + j] = rowRe[j]; im[i * N + j] = rowIm[j]; }
+  }
+  for (j = 0; j < N; j++) {
+    for (i = 0; i < N; i++) { rowRe[i] = re[i * N + j]; rowIm[i] = im[i * N + j]; }
+    fft1d(rowRe, rowIm, inverse);
+    for (i = 0; i < N; i++) { re[i * N + j] = rowRe[i]; im[i * N + j] = rowIm[i]; }
+  }
+}
+/* Build Hermitian Fourier coefficients c(k) with |c|^2 = Psi(k) dkx dky. */
+function buildCoefficients(p, N, L, seed) {
+  p = mergeParams(p);
+  var dk = 2 * Math.PI / L;
+  var re = new Float64Array(N * N), im = new Float64Array(N * N);
+  var omega = new Float64Array(N * N);
+  var rng = seededRng(seed === undefined ? 12345 : seed);
+  var sumPsi = 0, i, j;
+  for (i = 0; i < N; i++) {
+    var ky = dk * (i <= N / 2 ? i : i - N);
+    for (j = 0; j < N; j++) {
+      var kx = dk * (j <= N / 2 ? j : j - N);
+      var k = Math.sqrt(kx * kx + ky * ky);
+      var idx = i * N + j;
+      if (k === 0 || i === N / 2 || j === N / 2) {
+        /* zero mode + Nyquist row/column (negligible energy) */
+        re[idx] = 0; im[idx] = 0; omega[idx] = 0; continue;
+      }
+      /* Signed frequency: forward components (near theta0) rotate as
+         exp(-i w t), their Hermitian partners as exp(+i w t), so the
+         field stays real and waves travel toward theta0. */
+      var theta0 = Math.atan2(ky, kx);
+      omega[idx] = (spreading(theta0, p) >= spreading(theta0 + Math.PI, p) ? -1 : 1) *
+                   Math.sqrt(G * k);
+      var f = Math.sqrt(G * k) / (2 * Math.PI);
+      var theta = Math.atan2(ky, kx);
+      var dfdk = 0.5 * Math.sqrt(G / k) / (2 * Math.PI);
+      /* A real field needs |c(-k)| = |c(k)|, but the directional spectrum
+         lives only near theta0, so split each travelling wave's energy
+         evenly between the conjugate pair: Psi_sym = (Psi(k)+Psi(-k))/2.
+         Then sum over the grid still equals m0. */
+      var psi = jonswapS(f, p) *
+        0.5 * (spreading(theta, p) + spreading(theta + Math.PI, p)) * dfdk / k;
+      var ci = (N - i) % N, cj = (N - j) % N, cidx = ci * N + cj;
+      sumPsi += psi * dk * dk;
+      var mag = Math.sqrt(psi * dk * dk);
+      if (idx < cidx) {
+        var phase = rng() * 2 * Math.PI;
+        re[idx] = mag * Math.cos(phase); im[idx] = mag * Math.sin(phase);
+        re[cidx] = re[idx]; im[cidx] = -im[idx];
+      }
+    }
+  }
+  return { re: re, im: im, omega: omega, N: N, L: L, sumPsi: sumPsi };
+}
+function surfaceFromCoefficients(coef, t) {
+  var N = coef.N, i;
+  var re = new Float64Array(N * N), im = new Float64Array(N * N);
+  for (i = 0; i < N * N; i++) {
+    var ph = coef.omega[i] * (t || 0); /* omega already signed */
+    var c = Math.cos(ph), s = Math.sin(ph);
+    re[i] = coef.re[i] * c - coef.im[i] * s;
+    im[i] = coef.re[i] * s + coef.im[i] * c;
+  }
+  fft2d(re, im, N, true);
+  var eta = new Float64Array(N * N), mean = 0, varSum = 0, max = -Infinity, min = Infinity;
+  for (i = 0; i < N * N; i++) { eta[i] = re[i] * N * N; mean += eta[i]; }
+  mean /= N * N;
+  for (i = 0; i < N * N; i++) {
+    varSum += (eta[i] - mean) * (eta[i] - mean);
+    if (eta[i] > max) max = eta[i];
+    if (eta[i] < min) min = eta[i];
+  }
+  var variance = varSum / (N * N);
+  return { eta: eta, mean: mean, variance: variance, HsSurface: 4 * Math.sqrt(variance),
+           max: max, min: min, N: N, L: coef.L, sumPsi: coef.sumPsi };
+}
+function synthesize(p, opts) {
+  opts = opts || {};
+  var mo = moments(p);
+  var N = opts.N || 128;
+  var L = opts.L || Math.max(300, Math.min(2400, 10 * mo.lambdaP));
+  var coef = buildCoefficients(p, N, L, opts.seed);
+  var surf = surfaceFromCoefficients(coef, opts.t || 0);
+  surf.moments = mo;
+  return surf;
+}
+
+window.__app = {
+  DEFAULTS: DEFAULTS, dimensionlessFetch: dimensionlessFetch,
+  alphaFetch: alphaFetch, peakFrequency: peakFrequency,
+  jonswapS: jonswapS, gammaFn: gammaFn, spreading: spreading,
+  moments: moments, seededRng: seededRng, fft1d: fft1d, fft2d: fft2d,
+  buildCoefficients: buildCoefficients,
+  surfaceFromCoefficients: surfaceFromCoefficients, synthesize: synthesize
+};
+
+/* ---------- UI ---------- */
+function $(id) { return document.getElementById(id); }
+var PRESETS = {
+  moderate: { U: 15, fetch: 2, gamma: 3.3, theta0: 20, s: 4 },
+  storm:    { U: 25, fetch: 2.7, gamma: 3.3, theta0: 10, s: 6 },
+  young:    { U: 12, fetch: 1.0, gamma: 3.3, theta0: 0, s: 2 },
+  pm:       { U: 15, fetch: 3, gamma: 1, theta0: 20, s: 4 }
+};
+var seed = 20261214, playing = false, animT = 0, lastFrame = 0, currentCoef = null, currentL = 0;
+function readParams() {
+  return {
+    U: parseFloat($('U').value),
+    fetchKm: Math.pow(10, parseFloat($('fetch').value)),
+    gamma: parseFloat($('gamma').value),
+    theta0Deg: parseFloat($('theta0').value),
+    s: parseFloat($('s').value)
+  };
+}
+function fmt(x, d) { return x.toFixed(d === undefined ? 2 : d); }
+function ctx2d(id) {
+  var cv = $(id);
+  if (!cv || !cv.getContext) return null;
+  try { return cv.getContext('2d'); } catch (e) { return null; }
+}
+function axes(ctx, W, H, L, R, T, B, maxY, yLabel) {
+  ctx.strokeStyle = '#1d4066'; ctx.fillStyle = '#9db8d4';
+  ctx.font = '12px system-ui,sans-serif'; ctx.lineWidth = 1;
+  for (var g = 0; g <= 4; g++) {
+    var v = maxY * g / 4, y = T + (H - T - B) * (1 - g / 4);
+    ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(W - R, y); ctx.stroke();
+    ctx.fillText(fmt(v, v < 1 ? 2 : 1), 6, y + 4);
+  }
+  ctx.fillText(yLabel, L, 14);
+}
+function drawSpectrum(p, mo) {
+  var ctx = ctx2d('cv-spectrum'); if (!ctx) return;
+  var W = 720, H = 300, L = 52, R = 14, T = 22, B = 38;
+  ctx.clearRect(0, 0, W, H);
+  var fMax = mo.fp * 3.2, maxS = jonswapS(mo.fp, p) * 1.15;
+  axes(ctx, W, H, L, R, T, B, maxS, 'S(f) [m²/Hz]');
+  function X(f) { return L + (W - L - R) * f / fMax; }
+  function Y(v) { return T + (H - T - B) * (1 - v / maxS); }
+  ctx.fillStyle = '#9db8d4';
+  for (var i = 0; i <= 4; i++) ctx.fillText(fmt(fMax * i / 4, 2), X(fMax * i / 4) - 12, H - 14);
+  ctx.fillText('f [Hz]', W - 60, H - 14);
+  ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.6; ctx.beginPath();
+  for (var j = 0; j <= 240; j++) {
+    var f = fMax * j / 240, v = jonswapS(f, p);
+    if (j === 0) ctx.moveTo(X(f), Y(v)); else ctx.lineTo(X(f), Y(v));
+  }
+  ctx.stroke();
+  ctx.strokeStyle = '#fbbf24'; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(X(mo.fp), Y(0)); ctx.lineTo(X(mo.fp), Y(jonswapS(mo.fp, p))); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#fbbf24';
+  ctx.fillText('fp = ' + fmt(mo.fp, 3) + ' Hz', X(mo.fp) + 6, Y(jonswapS(mo.fp, p)) + 4);
+}
+function drawSpread(p) {
+  var ctx = ctx2d('cv-spread'); if (!ctx) return;
+  var W = 720, H = 220, L = 52, R = 14, T = 22, B = 38;
+  ctx.clearRect(0, 0, W, H);
+  var maxD = spreading(p.theta0Deg * Math.PI / 180, p) * 1.15;
+  axes(ctx, W, H, L, R, T, B, maxD, 'D(θ) [1/rad]');
+  function X(deg) { return L + (W - L - R) * (deg + 180) / 360; }
+  function Y(v) { return T + (H - T - B) * (1 - v / maxD); }
+  ctx.fillStyle = '#9db8d4';
+  [-180, -90, 0, 90, 180].forEach(function (d) { ctx.fillText(d + '°', X(d) - 12, H - 14); });
+  ctx.strokeStyle = '#34d399'; ctx.lineWidth = 2.6; ctx.beginPath();
+  for (var j = 0; j <= 360; j++) {
+    var deg = -180 + j, v = spreading(deg * Math.PI / 180, p);
+    if (j === 0) ctx.moveTo(X(deg), Y(v)); else ctx.lineTo(X(deg), Y(v));
+  }
+  ctx.stroke();
+  ctx.strokeStyle = '#fbbf24'; ctx.setLineDash([5, 4]); ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(X(p.theta0Deg), Y(0)); ctx.lineTo(X(p.theta0Deg), Y(maxD / 1.15)); ctx.stroke();
+  ctx.setLineDash([]);
+}
+function drawSurface(surf) {
+  var cv = $('cv-surface'), ctx = ctx2d('cv-surface');
+  if (!ctx || !ctx.createImageData) return;
+  var N = surf.N, img;
+  try { img = ctx.createImageData(N, N); } catch (e) { return; }
+  if (!img || !img.data) return;
+  var scale = Math.max(0.2, surf.HsSurface / 2);
+  for (var i = 0; i < N * N; i++) {
+    var v = Math.max(-1, Math.min(1, surf.eta[i] / scale));
+    var r, g, b;
+    if (v >= 0) { r = 20 + 200 * v; g = 90 + 150 * v; b = 160 + 80 * v; }
+    else { r = 8; g = 50 + 60 * (1 + v); b = 110 + 90 * (1 + v); }
+    img.data[i * 4] = r; img.data[i * 4 + 1] = g; img.data[i * 4 + 2] = b; img.data[i * 4 + 3] = 255;
+  }
+  var tmp = document.createElement('canvas');
+  tmp.width = N; tmp.height = N;
+  var tctx = null;
+  try { tctx = tmp.getContext('2d'); } catch (e) { tctx = null; }
+  if (!tctx || !tctx.putImageData) return;
+  tctx.putImageData(img, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.clearRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(tmp, 0, 0, cv.width, cv.height);
+}
+function render(rebuild) {
+  var p = readParams();
+  $('o-U').textContent = fmt(p.U, 1) + ' m/s';
+  $('o-fetch').textContent = fmt(p.fetchKm, p.fetchKm < 20 ? 1 : 0) + ' km';
+  $('o-gamma').textContent = fmt(p.gamma, 1);
+  $('o-theta0').textContent = fmt(p.theta0Deg, 0) + '°';
+  $('o-s').textContent = fmt(p.s, 1);
+  var mo = moments(p);
+  currentL = Math.max(300, Math.min(2400, 10 * mo.lambdaP));
+  if (rebuild !== false || !currentCoef) {
+    currentCoef = buildCoefficients(p, 128, currentL, seed);
+  }
+  var surf = surfaceFromCoefficients(currentCoef, animT);
+  window.__app.lastMoments = mo;
+  window.__app.lastSurface = surf;
+  $('s-alpha').textContent = fmt(mo.alpha, 4);
+  $('s-fp').textContent = fmt(mo.fp, 3);
+  $('s-Tp').textContent = fmt(mo.Tp, 1);
+  $('s-lambda').textContent = fmt(mo.lambdaP, 0);
+  $('s-Hs').textContent = fmt(mo.Hs);
+  $('s-Tm01').textContent = fmt(mo.Tm01, 1);
+  $('s-Tm02').textContent = fmt(mo.Tm02, 1);
+  $('s-HsSurf').textContent = fmt(surf.HsSurface);
+  var diff = mo.Hs > 0 ? Math.abs(surf.HsSurface - mo.Hs) / mo.Hs * 100 : 0;
+  $('s-agree').textContent = 'm，與譜矩相差 ' + fmt(diff, 1) + '%';
+  $('surf-note').textContent =
+    '計算域 ' + fmt(currentL, 0) + ' m × ' + fmt(currentL, 0) + ' m，128×128 網格；' +
+    'η 範圍 ' + fmt(surf.min) + ' ～ +' + fmt(surf.max) + ' m，Var(η) = ' + fmt(surf.variance, 3) +
+    ' m²，離散譜總能量 ΣΨΔkxΔky = ' + fmt(surf.sumPsi, 3) + ' m²（Parseval 應相等），' +
+    '譜矩 m₀ = ' + fmt(mo.m0, 3) + ' m²。主波向 θ₀ = ' + fmt(p.theta0Deg, 0) + '°（自 +x 軸逆時針）。';
+  drawSpectrum(p, mo); drawSpread(p); drawSurface(surf);
+}
+function frame(ts) {
+  if (!playing) return;
+  if (lastFrame) animT += Math.min(0.1, (ts - lastFrame) / 1000);
+  lastFrame = ts;
+  render(false);
+  if (window.requestAnimationFrame) window.requestAnimationFrame(frame);
+}
+['U', 'fetch', 'gamma', 'theta0', 's'].forEach(function (id) {
+  $(id).addEventListener('input', function () {
+    document.querySelectorAll('#presets button').forEach(function (b) { b.classList.remove('active'); });
+    render(true);
+  });
+});
+document.querySelectorAll('#presets button').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var pr = PRESETS[btn.getAttribute('data-preset')];
+    if (!pr) return;
+    Object.keys(pr).forEach(function (k) { if ($(k)) $(k).value = pr[k]; });
+    document.querySelectorAll('#presets button').forEach(function (b) { b.classList.remove('active'); });
+    btn.classList.add('active');
+    render(true);
+  });
+});
+$('reseed').addEventListener('click', function () {
+  seed = (seed * 1103515245 + 12345) % 2147483648;
+  render(true);
+});
+$('play').addEventListener('click', function () {
+  playing = !playing;
+  $('play').textContent = playing ? '⏸ 暫停' : '▶ 播放波浪演化';
+  $('play').classList.toggle('active', playing);
+  lastFrame = 0;
+  if (playing && window.requestAnimationFrame) window.requestAnimationFrame(frame);
+});
+render(true);
+</script>
+</body>
+</html>
